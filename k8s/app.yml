@@ -1,0 +1,246 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: pgdata
+spec:
+  accessModes:
+  - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: uploads
+spec:
+  accessModes:
+  - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: db
+spec:
+  selector:
+    matchLabels:
+      app: db
+  template:
+    metadata:
+      labels:
+        app: db
+    spec:
+      containers:
+      - name: db
+        image: postgres:16-alpine
+        ports:
+        - containerPort: 5432
+        env:
+        - name: POSTGRES_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: taleem-secret
+              key: POSTGRES_PASSWORD
+        - name: POSTGRES_DB
+          value: taleemplus_db
+        - name: PGDATA
+          value: /var/lib/postgresql/data/pg
+        volumeMounts:
+        - name: data
+          mountPath: /var/lib/postgresql/data
+      volumes:
+      - name: data
+        persistentVolumeClaim:
+          claimName: pgdata
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: db
+spec:
+  selector:
+    app: db
+  ports:
+  - port: 5432
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: backend
+spec:
+  selector:
+    matchLabels:
+      app: backend
+  template:
+    metadata:
+      labels:
+        app: backend
+    spec:
+      containers:
+      - name: backend
+        image: taleemplus-backend:1.0
+        ports:
+        - containerPort: 5000
+        env:
+        - name: DATABASE_URL
+          valueFrom:
+            secretKeyRef:
+              name: taleem-secret
+              key: DATABASE_URL
+        - name: JWT_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: taleem-secret
+              key: JWT_SECRET
+        - name: REFRESH_TOKEN_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: taleem-secret
+              key: REFRESH_TOKEN_SECRET
+        - name: ML_INTERNAL_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: taleem-secret
+              key: ML_INTERNAL_TOKEN
+        - name: CORS_ORIGINS
+          value: http://localhost:8080
+        - name: STORAGE_DRIVER
+          value: local
+        - name: LOCAL_UPLOAD_DIR
+          value: /data/uploads
+        - name: ML_SERVICE_URL
+          value: http://ml:8100
+        volumeMounts:
+        - name: data
+          mountPath: /data/uploads
+        readinessProbe:
+          httpGet:
+            path: /health
+            port: 5000
+        resources:
+          requests:
+            cpu: 200m
+            memory: 256Mi
+      volumes:
+      - name: data
+        persistentVolumeClaim:
+          claimName: uploads
+      securityContext:
+        fsGroup: 1000
+      initContainers:
+      - name: migrate
+        image: taleemplus-backend:1.0
+        command:
+        - npx
+        - prisma
+        - migrate
+        - deploy
+        env:
+        - name: DATABASE_URL
+          valueFrom:
+            secretKeyRef:
+              name: taleem-secret
+              key: DATABASE_URL
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: backend
+spec:
+  selector:
+    app: backend
+  ports:
+  - port: 5000
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ml
+spec:
+  selector:
+    matchLabels:
+      app: ml
+  template:
+    metadata:
+      labels:
+        app: ml
+    spec:
+      containers:
+      - name: ml
+        image: taleemplus-ml:1.0
+        ports:
+        - containerPort: 8100
+        env:
+        - name: DATABASE_URL
+          valueFrom:
+            secretKeyRef:
+              name: taleem-secret
+              key: DATABASE_URL
+        - name: ML_INTERNAL_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: taleem-secret
+              key: ML_INTERNAL_TOKEN
+        - name: ML_ARTIFACT_DIR
+          value: /tmp/artifacts
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ml
+spec:
+  selector:
+    app: ml
+  ports:
+  - port: 8100
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+spec:
+  selector:
+    matchLabels:
+      app: web
+  template:
+    metadata:
+      labels:
+        app: web
+    spec:
+      containers:
+      - name: web
+        image: taleemplus-web:1.0
+        ports:
+        - containerPort: 80
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: web
+spec:
+  selector:
+    app: web
+  ports:
+  - port: 80
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: backend
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: backend
+  minReplicas: 2
+  maxReplicas: 5
+  metrics:
+  - type: Resource
+    resource:
+      name: cpu
+      target:
+        type: Utilization
+        averageUtilization: 70

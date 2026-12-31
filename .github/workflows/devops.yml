@@ -1,10 +1,10 @@
-name: Docker and Load Test
+name: CI-CD with Docker, Kubernetes and JMeter
 on:
   push:
     branches: [main]
   workflow_dispatch:
 jobs:
-  docker-test:
+  build-deploy-test:
     runs-on: ubuntu-latest
     env:
       POSTGRES_PASSWORD: cipassword123
@@ -13,8 +13,46 @@ jobs:
       ML_INTERNAL_TOKEN: ci-only-ml-token-2222222222222222222222222222
     steps:
       - uses: actions/checkout@v4
-      - run: docker compose up -d --build db migrate backend ml
-      - run: curl --retry 30 --retry-delay 3 --retry-all-errors -f http://localhost:5000/health
-      - run: docker run --rm -i --network host grafana/k6 run - < load/test.js
-      - if: failure()
-        run: docker compose logs --tail=100
+      - name: Build Docker images
+        run: docker compose build
+      - name: Create Kubernetes cluster
+        uses: helm/kind-action@v1
+        with:
+          cluster_name: ci
+      - name: Deploy to Kubernetes
+        run: |
+          kind load docker-image taleemplus-backend:1.0 taleemplus-ml:1.0 taleemplus-web:1.0 --name ci
+          kubectl create secret generic taleem-secret \
+            --from-literal=POSTGRES_PASSWORD="$POSTGRES_PASSWORD" \
+            --from-literal=JWT_SECRET="$JWT_SECRET" \
+            --from-literal=REFRESH_TOKEN_SECRET="$REFRESH_TOKEN_SECRET" \
+            --from-literal=ML_INTERNAL_TOKEN="$ML_INTERNAL_TOKEN" \
+            --from-literal=DATABASE_URL="postgresql://postgres:$POSTGRES_PASSWORD@db:5432/taleemplus_db"
+          kubectl apply -f k8s/app.yml
+          kubectl patch svc backend -p '{"spec":{"type":"NodePort"}}'
+          for d in db backend ml web; do kubectl rollout status deployment/$d --timeout=300s; done
+      - name: JMeter load test
+        run: |
+          curl -fsSL https://archive.apache.org/dist/jmeter/binaries/apache-jmeter-5.6.3.tgz | tar xz
+          HOST=$(kubectl get nodes -o jsonpath='{.items[0].status.addresses[0].address}')
+          PORT=$(kubectl get svc backend -o jsonpath='{.spec.ports[0].nodePort}')
+          apache-jmeter-5.6.3/bin/jmeter -n -t jmeter/test.jmx -Jhost=$HOST -Jport=$PORT -l results.jtl -e -o report
+      - name: Check results
+        run: |
+          python3 - <<'PY'
+          import csv
+          rows = list(csv.DictReader(open('results.jtl')))
+          failed = sum(r['success'] != 'true' for r in rows)
+          print('Requests:', len(rows), 'Failed:', failed)
+          assert len(rows) == 10000 and failed < 100
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: jmeter-report
+          path: |
+            report
+            results.jtl
+      - name: Debug logs
+        if: failure()
+        run: kubectl get pods; kubectl logs deployment/backend --all-containers --tail=50
