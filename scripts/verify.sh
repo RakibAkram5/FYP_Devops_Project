@@ -22,7 +22,7 @@ pkill -f "kubectl port-forward"
 docker compose --env-file .env.docker up -d
 sleep 20
 docker compose --env-file .env.docker ps
-check "Backend and database" 'curl -s http://localhost:5000/health | grep -q "\"connected\""'
+check "Backend and database" 'docker compose --env-file .env.docker ps --status running --services | grep -qx backend && curl -s http://localhost:5000/health | grep -q "\"connected\""'
 check "Web page" 'curl -sf http://localhost:8080'
 docker compose --env-file .env.docker stop
 
