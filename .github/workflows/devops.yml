@@ -1,0 +1,20 @@
+name: Docker and Load Test
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+jobs:
+  docker-test:
+    runs-on: ubuntu-latest
+    env:
+      POSTGRES_PASSWORD: cipassword123
+      JWT_SECRET: ci-only-jwt-secret-000000000000000000000000000000
+      REFRESH_TOKEN_SECRET: ci-only-refresh-secret-111111111111111111111111
+      ML_INTERNAL_TOKEN: ci-only-ml-token-2222222222222222222222222222
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker compose up -d --build db migrate backend ml
+      - run: curl --retry 30 --retry-delay 3 --retry-all-errors -f http://localhost:5000/health
+      - run: docker run --rm -i --network host grafana/k6 run - < load/test.js
+      - if: failure()
+        run: docker compose logs --tail=100

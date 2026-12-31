@@ -1,0 +1,8 @@
+build
+.dart_tool
+.git
+**/node_modules
+**/.env*
+taleemplus_backend
+ml_service
+ml_training

@@ -78,3 +78,5 @@ DEMO_LOGIN_CREDENTIALS.md
 
 # Demo seed credentials (dev-only, never commit)
 DEMO_SEED_CREDENTIALS*.csv
+.env.docker
+.env.docker
