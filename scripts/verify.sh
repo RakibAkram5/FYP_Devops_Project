@@ -28,9 +28,11 @@ docker compose --env-file .env.docker stop
 
 echo "== Kubernetes =="
 minikube start
+sleep 90
 for d in db backend ml web; do
-  check "Deployment $d" "kubectl rollout status deployment/$d --timeout=180s"
+  check "Deployment $d" "kubectl wait --for=condition=Ready pod -l app=$d --timeout=180s"
 done
+check "Kubernetes backend and database" "kubectl exec deployment/backend -c backend -- node -e \"fetch('http://localhost:5000/health').then(r=>r.json()).then(j=>process.exit(j.database==='connected'?0:1))\""
 kubectl get pods,svc,hpa
 
 echo
